@@ -1,0 +1,13 @@
+Arduino
+
+*.elf
+*.bin
+*.hex
+*.map
+build/
+.arduino/
+
+Sistema Operacional
+
+.DS_Store
+Thumbs.db

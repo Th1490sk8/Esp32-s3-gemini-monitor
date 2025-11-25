@@ -1,0 +1,303 @@
+/*
+ * ESP32 Smart Environment Monitor with Google Gemini AI
+ * * Descrição:
+ * Monitora Temperatura (DHT11), Umidade e CO2 (MQ-135).
+ * Envia dados para a API do Google Gemini (Modelo 2.0 Flash) para análise.
+ * Exibe dashboard web com gráficos Chart.js e análise de IA em tempo real.
+ * * Hardware:
+ * - ESP32 (S3 ou Wroom)
+ * - Sensor DHT11 (Pino 5)
+ * - Sensor MQ-135 (Pino 4)
+ * * Autor: [Seu Nome Aqui]
+ * Licença: MIT
+ */
+
+#include <WiFi.h>
+#include <HTTPClient.h>
+#include <ArduinoJson.h>
+#include <DHT.h>
+#include <MQUnifiedsensor.h>
+#include <WiFiClientSecure.h>
+#include <WebServer.h>
+
+// ==========================================
+// ⚠️ CONFIGURAÇÕES DO USUÁRIO
+// ==========================================
+// Substitua pelas suas credenciais antes de carregar
+const char* WIFI_SSID = "SEU_WIFI_NOME";
+const char* WIFI_PASSWORD = "SUA_SENHA_WIFI";
+String GEMINI_API_KEY = "SUA_API_KEY_GOOGLE_AQUI"; 
+
+// Modelo Gemini (2.0 Flash é recomendado para velocidade)
+String MODELO_USADO = "models/gemini-2.0-flash";
+// ==========================================
+
+// Definição de Pinos
+#define DHT_PIN 5
+#define DHT_TYPE DHT11
+#define MQ135_PIN 4 
+
+// Inicialização de Objetos
+DHT dht(DHT_PIN, DHT_TYPE);
+MQUnifiedsensor MQ135("ESP32", 3.3, 12, MQ135_PIN, "MQ-135");
+WebServer server(80);
+
+// Estrutura de Dados
+struct SensorData {
+  float temperatura = 0;
+  float umidade = 0;
+  float co2_ppm = 0;
+};
+SensorData currentData;
+String ultimaAnaliseIA = "Aguardando primeira leitura...";
+
+// ===== PÁGINA WEB (HTML/CSS/JS) =====
+// Armazenada na memória Flash (PROGMEM) para economizar RAM
+const char index_html[] PROGMEM = R"rawliteral(
+<!DOCTYPE HTML><html>
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta charset="UTF-8">
+  <title>Painel IoT Gemini</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    body { font-family: 'Segoe UI', sans-serif; text-align: center; background: #eef2f3; margin: 0; padding: 20px; }
+    .container { max-width: 900px; margin: auto; }
+    .card { background: white; padding: 20px; border-radius: 15px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); margin-bottom: 25px; }
+    .metrics-row { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+    .metric-box { flex: 1; min-width: 100px; background: #fff; padding: 15px; border-radius: 12px; box-shadow: 0 2px 5px rgba(0,0,0,0.05); }
+    .metric-label { font-size: 0.9rem; color: #777; font-weight: 600; text-transform: uppercase; }
+    .metric-val { font-size: 1.8rem; font-weight: bold; color: #333; }
+    .ai-box { background: #e0f7fa; border-left: 6px solid #00acc1; padding: 15px; text-align: left; border-radius: 8px; font-size: 1.1rem; line-height: 1.5; color: #006064; }
+    canvas { width: 100% !important; height: 300px !important; }
+    h2 { color: #444; margin-bottom: 20px; }
+    h3 { color: #555; text-align: left; margin-top: 0; font-size: 1.2rem; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h2>🏠 Monitoramento Ambiental AI</h2>
+
+    <!-- Métricas -->
+    <div class="metrics-row">
+      <div class="metric-box" style="border-bottom: 4px solid #ff6384;">
+        <div class="metric-label">Temperatura</div>
+        <div class="metric-val"><span id="temp">--</span>°C</div>
+      </div>
+      <div class="metric-box" style="border-bottom: 4px solid #36a2eb;">
+        <div class="metric-label">Umidade</div>
+        <div class="metric-val"><span id="umid">--</span>%</div>
+      </div>
+      <div class="metric-box" style="border-bottom: 4px solid #4bc0c0;">
+        <div class="metric-label">CO2 (PPM)</div>
+        <div class="metric-val"><span id="co2">--</span></div>
+      </div>
+    </div>
+    <br>
+
+    <!-- IA -->
+    <div class="card">
+      <h3>🤖 Análise do Gemini</h3>
+      <div class="ai-box" id="ia_msg">Conectando ao cérebro da IA...</div>
+    </div>
+
+    <!-- Gráficos -->
+    <div class="card">
+      <h3>🌡️ Histórico de Clima</h3>
+      <canvas id="chartClima"></canvas>
+    </div>
+    <div class="card">
+      <h3>🌫️ Qualidade do Ar (CO2)</h3>
+      <canvas id="chartCO2"></canvas>
+    </div>
+  </div>
+
+<script>
+  // Configuração Chart.js - Clima
+  var ctx1 = document.getElementById('chartClima').getContext('2d');
+  var chartClima = new Chart(ctx1, {
+      type: 'line',
+      data: {
+          labels: [],
+          datasets: [{
+              label: 'Temperatura (°C)', borderColor: '#ff6384', backgroundColor: 'rgba(255, 99, 132, 0.1)',
+              borderWidth: 2, tension: 0.4, fill: true, data: []
+          }, {
+              label: 'Umidade (%)', borderColor: '#36a2eb', backgroundColor: 'rgba(54, 162, 235, 0.1)',
+              borderWidth: 2, tension: 0.4, fill: true, data: []
+          }]
+      },
+      options: { responsive: true, maintainAspectRatio: false, scales: { y: { beginAtZero: false } } }
+  });
+
+  // Configuração Chart.js - CO2
+  var ctx2 = document.getElementById('chartCO2').getContext('2d');
+  var chartCO2 = new Chart(ctx2, {
+      type: 'line',
+      data: {
+          labels: [],
+          datasets: [{
+              label: 'Nível de CO2 (PPM)', borderColor: '#4bc0c0', backgroundColor: 'rgba(75, 192, 192, 0.2)',
+              borderWidth: 2, tension: 0.4, fill: true, data: []
+          }]
+      },
+      options: { responsive: true, maintainAspectRatio: false, scales: { y: { beginAtZero: false, suggestedMin: 300 } }, plugins: { legend: { display: false } } }
+  });
+
+  // Loop de Atualização de Dados
+  setInterval(function() {
+    var xhttp = new XMLHttpRequest();
+    xhttp.onreadystatechange = function() {
+      if (this.readyState == 4 && this.status == 200) {
+        var json = JSON.parse(this.responseText);
+        
+        document.getElementById("temp").innerHTML = json.temp;
+        document.getElementById("umid").innerHTML = json.umid;
+        document.getElementById("co2").innerHTML = json.co2;
+        document.getElementById("ia_msg").innerHTML = json.ia;
+
+        var timeNow = new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit', second:'2-digit'});
+        
+        // Mantém histórico de 20 pontos
+        if(chartClima.data.labels.length > 20) {
+            chartClima.data.labels.shift();
+            chartClima.data.datasets[0].data.shift();
+            chartClima.data.datasets[1].data.shift();
+            chartCO2.data.labels.shift();
+            chartCO2.data.datasets[0].data.shift();
+        }
+
+        chartClima.data.labels.push(timeNow);
+        chartClima.data.datasets[0].data.push(json.temp);
+        chartClima.data.datasets[1].data.push(json.umid);
+        chartClima.update();
+
+        chartCO2.data.labels.push(timeNow);
+        chartCO2.data.datasets[0].data.push(json.co2);
+        chartCO2.update();
+      }
+    };
+    xhttp.open("GET", "/dados", true);
+    xhttp.send();
+  }, 3000);
+</script>
+</body>
+</html>
+)rawliteral";
+
+// ===== FUNÇÕES AUXILIARES =====
+
+void conectarWiFi() {
+  Serial.print("📡 Conectando WiFi");
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  while (WiFi.status() != WL_CONNECTED) { delay(500); Serial.print("."); }
+  Serial.println("\n✅ Conectado! IP: " + WiFi.localIP().toString());
+}
+
+void calibrarMQ135() {
+  MQ135.setRegressionMethod(1); 
+  MQ135.setA(116.6020682); MQ135.setB(-2.769034857);
+  MQ135.init();
+  MQ135.setR0(10.0); 
+}
+
+void lerSensores() {
+  float h = dht.readHumidity();
+  float t = dht.readTemperature();
+  MQ135.update();
+  float co2 = MQ135.readSensor();
+  
+  if (isnan(h) || isnan(t)) { t = 0.0; h = 0.0; Serial.println("⚠️ Erro DHT"); } 
+  if (isnan(co2)) { co2 = 0.0; Serial.println("⚠️ Erro MQ135"); } 
+
+  currentData.co2_ppm = co2 + 400; 
+  currentData.temperatura = t;
+  currentData.umidade = h;
+}
+
+void analisarComGemini() {
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  WiFiClientSecure client;
+  client.setInsecure(); // Necessário para ESP32
+  HTTPClient http;
+  GEMINI_API_KEY.trim(); 
+  
+  String url = "https://generativelanguage.googleapis.com/v1beta/" + MODELO_USADO + ":generateContent?key=" + GEMINI_API_KEY;
+
+  if (http.begin(client, url)) {
+    http.addHeader("Content-Type", "application/json");
+    
+    String prompt = "Leituras Ambientais: Temperatura " + String(currentData.temperatura, 1) + "C, " +
+                    "Umidade " + String(currentData.umidade, 0) + "%, " +
+                    "CO2 " + String(currentData.co2_ppm, 0) + "ppm. " +
+                    "Analise o conforto e riscos à saúde em 2 frases.";
+                    
+    String requestBody = "{\"contents\":[{\"parts\":[{\"text\":\"" + prompt + "\"}]}]}";
+
+    int httpCode = http.POST(requestBody);
+    if (httpCode == 200) {
+      String response = http.getString();
+      int textStart = response.indexOf("\"text\": \"");
+      if (textStart > 0) {
+        textStart += 9;
+        int textEnd = response.indexOf("\"", textStart);
+        String texto = response.substring(textStart, textEnd);
+        
+        texto.replace("\\n", "<br>");
+        texto.replace("*", ""); 
+        ultimaAnaliseIA = texto;
+        Serial.println("🤖 IA Atualizada!");
+      }
+    } else {
+      Serial.printf("❌ Erro IA: %d\n", httpCode);
+    }
+    http.end();
+  }
+}
+
+// Rotas do Servidor Web
+void handleRoot() { server.send(200, "text/html", index_html); }
+
+void handleDados() {
+  String json = "{";
+  json += "\"temp\":" + String(currentData.temperatura, 1) + ",";
+  json += "\"umid\":" + String(currentData.umidade, 1) + ",";
+  json += "\"co2\":" + String(currentData.co2_ppm, 0) + ",";
+  json += "\"ia\":\"" + ultimaAnaliseIA + "\"";
+  json += "}";
+  server.send(200, "application/json", json);
+}
+
+// ===== SETUP & LOOP =====
+
+void setup() {
+  Serial.begin(115200);
+  dht.begin();
+  conectarWiFi();
+  calibrarMQ135();
+
+  server.on("/", handleRoot);
+  server.on("/dados", handleDados);
+  server.begin();
+  Serial.println("🌐 Servidor ON! Acesse o IP no navegador.");
+}
+
+void loop() {
+  server.handleClient();
+  
+  static unsigned long lastAiTime = 0;
+  // Envia para IA a cada 30 segundos
+  if (millis() - lastAiTime > 30000) { 
+    lastAiTime = millis();
+    lerSensores();
+    analisarComGemini();
+  }
+  
+  static unsigned long lastRead = 0;
+  // Lê sensores a cada 3 segundos para o gráfico
+  if (millis() - lastRead > 3000) {
+    lastRead = millis();
+    lerSensores();
+  }
+}

@@ -28,13 +28,9 @@ O ESP32 mede temperatura, umidade e qualidade do ar, e pede ao Gemini, a IA do G
 2. Crie uma chave de API no [Google AI Studio](https://aistudio.google.com/apikey).
 3. Crie um sketch novo e cole nele o conteúdo de [`ESP32S3_gemini_monitor.txt`](ESP32S3_gemini_monitor.txt).
 4. Preencha `WIFI_SSID`, `WIFI_PASSWORD` e `GEMINI_API_KEY`. Não publique o arquivo com esses dados.
-5. Troque o modelo em `MODELO_USADO`. O `gemini-2.0-flash`, que está no código, foi [descontinuado pelo Google](https://ai.google.dev/gemini-api/docs/deprecations). O substituto indicado é o `gemini-3.6-flash`:
+5. Grave no ESP32, abra o Monitor Serial em 115200 e digite no navegador o IP que aparecer.
 
-   ```cpp
-   String MODELO_USADO = "models/gemini-3.6-flash";
-   ```
-
-6. Grave no ESP32, abra o Monitor Serial em 115200 e digite no navegador o IP que aparecer.
+O modelo usado é o `gemini-3.6-flash`. Se um dia a análise parar de aparecer, veja se ele ainda está na [lista de modelos do Google](https://ai.google.dev/gemini-api/docs/deprecations) e troque `MODELO_USADO`.
 
 Uma análise a cada 30 segundos dá quase 3 mil pedidos por dia. Confira o limite da sua conta no Google e, se precisar, aumente o intervalo de `30000` no `loop()`.
 

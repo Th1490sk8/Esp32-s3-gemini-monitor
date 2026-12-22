@@ -2,7 +2,7 @@
  * ESP32 Smart Environment Monitor with Google Gemini AI
  * * Descrição:
  * Monitora Temperatura (DHT11), Umidade e CO2 (MQ-135).
- * Envia dados para a API do Google Gemini (Modelo 2.0 Flash) para análise.
+ * Envia dados para a API do Google Gemini (Modelo 3.6 Flash) para análise.
  * Exibe dashboard web com gráficos Chart.js e análise de IA em tempo real.
  * * Hardware:
  * - ESP32 (S3 ou Wroom)
@@ -28,8 +28,8 @@ const char* WIFI_SSID = "SEU_WIFI_NOME";
 const char* WIFI_PASSWORD = "SUA_SENHA_WIFI";
 String GEMINI_API_KEY = "SUA_API_KEY_GOOGLE_AQUI"; 
 
-// Modelo Gemini (2.0 Flash é recomendado para velocidade)
-String MODELO_USADO = "models/gemini-2.0-flash";
+// Modelo Gemini (o 2.0 Flash foi descontinuado; veja ai.google.dev/gemini-api/docs/deprecations)
+String MODELO_USADO = "models/gemini-3.6-flash";
 // ==========================================
 
 // Definição de Pinos
@@ -223,17 +223,20 @@ void analisarComGemini() {
   HTTPClient http;
   GEMINI_API_KEY.trim(); 
   
-  String url = "https://generativelanguage.googleapis.com/v1beta/" + MODELO_USADO + ":generateContent?key=" + GEMINI_API_KEY;
+  String url = "https://generativelanguage.googleapis.com/v1beta/" + MODELO_USADO + ":generateContent";
 
   if (http.begin(client, url)) {
+    http.setTimeout(20000); // o modelo pode levar mais que os 5 s padrão para responder
     http.addHeader("Content-Type", "application/json");
+    http.addHeader("x-goog-api-key", GEMINI_API_KEY);
     
     String prompt = "Leituras Ambientais: Temperatura " + String(currentData.temperatura, 1) + "C, " +
                     "Umidade " + String(currentData.umidade, 0) + "%, " +
                     "CO2 " + String(currentData.co2_ppm, 0) + "ppm. " +
                     "Analise o conforto e riscos à saúde em 2 frases.";
                     
-    String requestBody = "{\"contents\":[{\"parts\":[{\"text\":\"" + prompt + "\"}]}]}";
+    String requestBody = "{\"contents\":[{\"parts\":[{\"text\":\"" + prompt + "\"}]}],"
+                         "\"generationConfig\":{\"thinkingConfig\":{\"thinkingLevel\":\"low\"}}}";
 
     int httpCode = http.POST(requestBody);
     if (httpCode == 200) {
